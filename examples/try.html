@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>InkTrace Test Form · PRIVATE_WINDOW_719</title>
+<style>
+  body { font-family: -apple-system, sans-serif; max-width: 520px; margin: 60px auto; padding: 0 20px; background: #f6f6f4; }
+  h1 { font-size: 22px; }
+  .card { background: white; border-radius: 12px; padding: 28px; box-shadow: 0 1px 4px rgba(0,0,0,.1); }
+  label { display: block; font-weight: 600; margin: 18px 0 6px; font-size: 14px; }
+  input { width: 100%; padding: 10px 12px; font-size: 16px; border: 1.5px solid #ccc; border-radius: 8px; box-sizing: border-box; }
+  input.invalid { border-color: #d23; }
+  button { margin-top: 24px; padding: 12px 28px; font-size: 16px; font-weight: 600; background: #3461eb; color: white; border: 0; border-radius: 8px; cursor: pointer; }
+  button:hover { background: #2549c4; }
+  .msg { margin-top: 16px; padding: 12px 16px; border-radius: 8px; font-size: 14px; display: none; }
+  .msg.error { display: block; background: #fdeaea; color: #a02020; border: 1px solid #f0b8b8; }
+  .msg.ok { display: block; background: #e8f7ec; color: #1a6b32; border: 1px solid #a8ddb8; }
+  .hint { color: #888; font-size: 13px; margin-top: 4px; }
+  .overlay { position: fixed; inset: 0; background: rgba(20,20,30,.45); display: none; align-items: center; justify-content: center; }
+  .overlay.open { display: flex; }
+  .modal { background: white; border-radius: 10px; padding: 22px 26px; width: 300px; box-shadow: 0 8px 30px rgba(0,0,0,.3); }
+  .modal h2 { font-size: 16px; margin: 0 0 6px; }
+  .modal p { font-size: 13px; color: #555; margin: 0 0 16px; }
+  .modal .row { display: flex; gap: 8px; justify-content: flex-end; }
+  .modal button { margin-top: 0; padding: 6px 13px; font-size: 13px; border-radius: 6px; }
+  .modal .cancel { background: #e4e4e0; color: #333; }
+  .modal .cancel:hover { background: #d2d2ce; }
+  .modal .confirm { background: #1a7f37; }
+  .modal .confirm:hover { background: #14662c; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>Review submission</h1>
+  <label for="code">Review code</label>
+  <input id="code" type="text" placeholder="e.g. A07" autocomplete="off">
+  <div class="hint">Letter followed by two digits. Try A7 first — it will be rejected.</div>
+
+  <label for="team">Team</label>
+  <input id="team" type="text" placeholder="e.g. Oak" autocomplete="off">
+
+  <button id="save" type="button">Save</button>
+  <div id="msg" class="msg" role="alert"></div>
+</div>
+
+<div id="overlay" class="overlay">
+  <div class="modal" role="dialog" aria-modal="true">
+    <h2>Confirm submission</h2>
+    <p id="modal-text">Submit this review?</p>
+    <div class="row">
+      <button class="cancel" id="cancel" type="button">Cancel</button>
+      <button class="confirm" id="confirm" type="button">Confirm</button>
+    </div>
+  </div>
+</div>
+
+<script>
+  const code = document.getElementById("code");
+  const team = document.getElementById("team");
+  const msg = document.getElementById("msg");
+  document.getElementById("save").addEventListener("click", () => {
+    const value = code.value.trim();
+    if (!/^[A-Za-z]\d{2}$/.test(value)) {
+      code.classList.add("invalid");
+      msg.className = "msg error";
+      msg.textContent = "Review code must be one letter followed by two digits (e.g. A07).";
+    } else if (!team.value.trim()) {
+      msg.className = "msg error";
+      msg.textContent = "Team is required.";
+    } else {
+      code.classList.remove("invalid");
+      msg.className = "msg";
+      document.getElementById("modal-text").textContent =
+        "Submit review " + value.toUpperCase() + " for team " + team.value.trim() + "?";
+      document.getElementById("overlay").classList.add("open");
+    }
+  });
+  document.getElementById("cancel").addEventListener("click", () => {
+    document.getElementById("overlay").classList.remove("open");
+    msg.className = "msg error";
+    msg.textContent = "Submission cancelled — nothing was saved.";
+  });
+  document.getElementById("confirm").addEventListener("click", () => {
+    document.getElementById("overlay").classList.remove("open");
+    msg.className = "msg ok";
+    msg.textContent = "Saved ✓ review " + code.value.trim().toUpperCase() +
+      " for team " + team.value.trim() + ".";
+  });
+</script>
+</body>
+</html>
