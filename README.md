@@ -1,8 +1,10 @@
 # InkTrace
 
-macOS CLI for recording computer-use demonstrations and exporting grounding, SFT, and error-recovery (DPO) datasets.
+Local-first macOS CLI for recording desktop sessions as structured, frame-paired action traces and exporting them to structured traces.
 
-A native Swift helper (`capture/Capture.swift`) captures display or window frames (`ScreenCaptureKit`), mouse/keyboard events (`CGEventTap`), active app names, and point-of-click Accessibility roles and bounding boxes on one monotonic clock. Raw captures stay local and immutable; Python aligns events into actions (`click`, `double_click`, `drag`, `type`, `keypress`, `scroll`), pairs before/after frames, runs VLM annotation, and exports validated JSONL datasets.
+Use it to capture real GUI workflows (single window or full display), align raw clicks/keystrokes/scrolls into step-by-step actions with before/after screenshots, optionally annotate steps with a local or remote VLM, visually verify coordinates, and export validated datasets for agent evaluation, GUI grounding, SFT, or preference/recovery (DPO) training.
+
+**How it works:** A native Swift helper (`ScreenCaptureKit` + `CGEventTap` + Accessibility APIs) records frames, inputs, active app names, and element bounding boxes on a single clock into `~/.inktrace/`. Raw captures stay local. Python CLI handles all trace structuring including alignment, VLM annotation, human review/visual verification, and JSONL export.
 
 ## Requirements
 
