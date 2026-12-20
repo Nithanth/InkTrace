@@ -63,13 +63,18 @@ def fake_send(messages, schema, timeout=240):
     return label_payload(steps)
 
 
-def fake_send_malformed_then_ok(messages, schema, timeout=240, _state={"n": 0}):
-    if "numbered action sequence" in messages[0]["content"]:
+def make_malformed_then_ok():
+    state = {"n": 0}
+
+    def send(messages, schema, timeout=240):
+        if "numbered action sequence" in messages[0]["content"]:
+            return fake_send(messages, schema)
+        state["n"] += 1
+        if state["n"] == 1:
+            return "not json at all"
         return fake_send(messages, schema)
-    _state["n"] += 1
-    if _state["n"] == 1:
-        return "not json at all"
-    return fake_send(messages, schema)
+
+    return send
 
 
 def fake_send_always_bad(messages, schema, timeout=240):
@@ -91,6 +96,12 @@ class TestParsing(unittest.TestCase):
     def test_parse_labels_rejects_unknown_step(self):
         with self.assertRaises(ValueError):
             parse_labels(label_payload([1, 99]), {1})
+
+    def test_parse_rejects_non_string_output(self):
+        with self.assertRaises(ValueError):
+            parse_labels(None, {1})
+        with self.assertRaises(ValueError):
+            parse_recon(None, 3)
 
     def test_parse_recon_validates_references(self):
         out = parse_recon(json.dumps({"corrections": [
@@ -166,10 +177,17 @@ class TestAnnotateEpisode(unittest.TestCase):
         self.assertEqual(oct(os.stat(trace_path).st_mode & 0o777), "0o600")
 
     def test_retry_after_malformed(self):
-        _, info = annotate_episode(self.path, send=fake_send_malformed_then_ok,
+        _, info = annotate_episode(self.path, send=make_malformed_then_ok(),
                                    check_model=False, quiet=True)
         self.assertEqual(info["labeled"], 6)
         self.assertEqual(info["warnings"], [])
+
+    def test_force_warns_if_reviewed_trace_exists(self):
+        annotate_episode(self.path, send=fake_send, check_model=False, quiet=True)
+        (self.path / "trace.reviewed.jsonl").write_text(
+            (self.path / "trace.inkling.jsonl").read_text(), encoding="utf-8")
+        _, info = annotate_episode(self.path, send=fake_send, check_model=False, quiet=True, force=True)
+        self.assertTrue(any("trace.reviewed.jsonl" in w for w in info["warnings"]))
 
     def test_mechanical_fallback_when_model_fails(self):
         _, info = annotate_episode(self.path, send=fake_send_always_bad, check_model=False, quiet=True)

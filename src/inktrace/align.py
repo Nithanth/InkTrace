@@ -60,8 +60,12 @@ def group_actions(events):
         key=lambda e: e.get("t", 0),
     )
     actions = []
+    consumed = set()
     i = 0
     while i < len(events):
+        if i in consumed:
+            i += 1
+            continue
         ev = events[i]
         kind = ev.get("kind")
 
@@ -70,21 +74,24 @@ def group_actions(events):
             t_end = ev["t"]
             action_name = "click"
             inp = {"x": ev.get("x"), "y": ev.get("y"), "button": "left"}
-            if i + 1 < len(events) and events[i + 1].get("kind") == "mouse_up":
-                up = events[i + 1]
+            k = i + 1
+            while k < len(events) and events[k].get("kind") == "scroll":
+                k += 1
+            if k < len(events) and k not in consumed and events[k].get("kind") == "mouse_up":
+                up = events[k]
                 dt = up["t"] - ev["t"]
                 dist = _dist(up, ev)
-                if dt <= CLICK_GAP_S and dist <= CLICK_DIST_PX:
+                if dt <= CLICK_GAP_S and dist <= CLICK_DIST_PX and k == i + 1:
                     refs.append(up["seq"])
                     t_end = up["t"]
-                    i += 1
+                    consumed.add(k)
                 elif up.get("button", "left") == "left" and dt <= DRAG_MAX_S and dist > CLICK_DIST_PX:
                     refs.append(up["seq"])
                     t_end = up["t"]
                     action_name = "drag"
                     inp["x2"] = up.get("x")
                     inp["y2"] = up.get("y")
-                    i += 1
+                    consumed.add(k)
             if ev.get("app"):
                 inp["app"] = ev["app"]
             if isinstance(ev.get("ax"), dict) and ev["ax"]:
@@ -92,15 +99,26 @@ def group_actions(events):
             actions.append({"action": action_name, "t_start": ev["t"], "t_end": t_end,
                             "event_refs": refs, "input": inp})
         elif kind == "mouse_down":
-            inp = {"x": ev.get("x"), "y": ev.get("y"), "button": ev.get("button", "?")}
+            btn = ev.get("button", "?")
+            refs = [ev["seq"]]
+            t_end = ev["t"]
+            if (i + 1 < len(events) and (i + 1) not in consumed
+                    and events[i + 1].get("kind") == "mouse_up"
+                    and events[i + 1].get("button") == btn
+                    and events[i + 1]["t"] - ev["t"] <= CLICK_GAP_S
+                    and _dist(events[i + 1], ev) <= CLICK_DIST_PX):
+                refs.append(events[i + 1]["seq"])
+                t_end = events[i + 1]["t"]
+                consumed.add(i + 1)
+            inp = {"x": ev.get("x"), "y": ev.get("y"), "button": btn}
             if ev.get("app"):
                 inp["app"] = ev["app"]
             if isinstance(ev.get("ax"), dict) and ev["ax"]:
                 inp["ax"] = ev["ax"]
-            actions.append({"action": "click", "t_start": ev["t"], "t_end": ev["t"],
-                            "event_refs": [ev["seq"]], "input": inp})
+            actions.append({"action": "click", "t_start": ev["t"], "t_end": t_end,
+                            "event_refs": refs, "input": inp})
         elif kind == "key_down":
-            if _is_printable(ev) or ev.get("keycode") == 51:  # printable or backspace
+            if _is_printable(ev):
                 text = ""
                 refs = []
                 t_start = ev["t"]
@@ -115,28 +133,21 @@ def group_actions(events):
                         refs.append(kev["seq"])
                         t_end = kev["t"]
                         j += 1
-                    elif kev.get("keycode") == 51 and not (kev.get("flags") or []):
-                        if text:
-                            text = text[:-1]
+                    elif kev.get("keycode") == 51 and not (kev.get("flags") or []) and text:
+                        text = text[:-1]
                         refs.append(kev["seq"])
                         t_end = kev["t"]
                         j += 1
                     else:
                         break
-                if text or len(refs) > 1:
+                if text:
                     inp = {"text": text}
                     if ev.get("app"):
                         inp["app"] = ev["app"]
                     action = {"action": "type", "t_start": t_start, "t_end": t_end,
                               "event_refs": refs, "input": inp}
                     actions.append(action)
-                    i = j - 1
-                else:  # lone backspace with empty buffer
-                    inp = {"key": "backspace", "flags": []}
-                    if ev.get("app"):
-                        inp["app"] = ev["app"]
-                    actions.append({"action": "keypress", "t_start": ev["t"], "t_end": ev["t"],
-                                    "event_refs": [ev["seq"]], "input": inp})
+                i = j - 1
             else:
                 inp = {"key": _key_name(ev), "flags": ev.get("flags") or []}
                 if ev.get("app"):

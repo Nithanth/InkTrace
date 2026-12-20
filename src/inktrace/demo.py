@@ -10,7 +10,7 @@ import tempfile
 from pathlib import Path
 
 from .capture import BIN_DIR, PKG_DIR, ROOT, Problem
-from .episode import EpisodeWriter
+from .episode import EpisodeWriter, mkdir_private
 
 DEMOGEN = BIN_DIR / "inktrace-demogen"
 DEMOGEN_SRC = (ROOT / "capture" / "DemoGen.swift") if (ROOT / "capture" / "DemoGen.swift").exists() else (PKG_DIR / "swift" / "DemoGen.swift")
@@ -27,7 +27,7 @@ TIMELINE = [
 def build_demogen():
     if DEMOGEN.exists() and DEMOGEN.stat().st_mtime >= DEMOGEN_SRC.stat().st_mtime:
         return
-    DEMOGEN.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    mkdir_private(DEMOGEN.parent)
     result = subprocess.run(["xcrun", "swiftc", "-O", str(DEMOGEN_SRC), "-o", str(DEMOGEN)],
                             capture_output=True, text=True)
     if result.returncode or not DEMOGEN.exists():

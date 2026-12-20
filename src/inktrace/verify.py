@@ -128,7 +128,7 @@ def render_verify(episode_path):
             crosshair=overlay,
             effect=html.escape(row.get("effect") or "—"), extra=extra))
     out = episode_path / "verify.html"
-    out.write_text(PAGE.format(name=episode_path.name, n_clicks=len(cards),
-                               source=source or "?", cards="".join(cards)), encoding="utf-8")
+    out.write_text(PAGE.format(name=html.escape(episode_path.name), n_clicks=len(cards),
+                               source=html.escape(source or "?"), cards="".join(cards)), encoding="utf-8")
     os.chmod(out, 0o600)
     return out, len(cards)

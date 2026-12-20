@@ -2,3 +2,7 @@
 __pycache__/
 bin/
 *.pyc
+*.egg-info/
+build/
+dist/
+.pytest_cache/

@@ -3,6 +3,7 @@
 Nothing reaches a dataset unless every row in every episode passes.
 """
 import json
+import math
 from pathlib import Path
 
 ACTIONS = ("click", "double_click", "drag", "type", "keypress", "scroll")
@@ -13,6 +14,13 @@ REVIEW_STATE = ("unreviewed", "accepted", "edited", "rejected")
 KEYS = {"v", "step", "t_ms", "t_end_ms", "action", "input", "pre_frame", "post_frame",
         "event_refs", "target", "intent", "effect", "evidence", "error_visible",
         "correction_of", "confidence", "label_source", "review_state"}
+
+
+def _valid_coord(val, windowed):
+    if not isinstance(val, (int, float)) or isinstance(val, bool) or not math.isfinite(val):
+        return False
+    lo, hi = (-50, 50) if windowed is False else (-2, 3)
+    return lo <= val <= hi
 
 
 def validate_row(row, n_rows):
@@ -39,20 +47,21 @@ def validate_row(row, n_rows):
         errors.append("input must be an object")
     else:
         inp = row["input"]
+        windowed = inp.get("windowed")
         if row["action"] in ("click", "double_click", "drag", "scroll"):
             for key in ("x_rel", "y_rel"):
-                if key in inp and not (isinstance(inp[key], (int, float)) and -2 <= inp[key] <= 3):
+                if key in inp and not _valid_coord(inp[key], windowed):
                     errors.append(key + " out of sane range")
         if row["action"] == "drag":
             for key in ("x2_rel", "y2_rel"):
-                if key in inp and not (isinstance(inp[key], (int, float)) and -2 <= inp[key] <= 3):
+                if key in inp and not _valid_coord(inp[key], windowed):
                     errors.append(key + " out of sane range")
             if "x2" not in inp and "x2_rel" not in inp:
                 errors.append("drag action needs end coordinates")
         if "bbox_rel" in inp:
             b = inp["bbox_rel"]
             if (not isinstance(b, list) or len(b) != 4
-                    or not all(isinstance(v, (int, float)) for v in b)
+                    or not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in b)
                     or not (0 <= b[0] < b[2] <= 1 and 0 <= b[1] < b[3] <= 1)):
                 errors.append("bbox_rel must be [x1,y1,x2,y2] in [0,1]")
         if row["action"] == "type" and not isinstance(inp.get("text"), str):

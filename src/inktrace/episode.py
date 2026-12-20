@@ -15,6 +15,23 @@ from pathlib import Path
 DEFAULT_ROOT = Path.home() / ".inktrace" / "episodes"
 
 
+def mkdir_private(path):
+    """Create directory and any missing parents with 0700 permissions."""
+    path = Path(path)
+    missing = []
+    cur = path
+    while not cur.exists():
+        missing.append(cur)
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+    for d in reversed(missing):
+        d.mkdir(mode=0o700, exist_ok=True)
+        os.chmod(d, 0o700)
+    return path
+
+
 def slug(text, fallback="episode"):
     text = re.sub(r"[^a-z0-9]+", "-", (text or "").lower()).strip("-")
     return text[:40] or fallback
@@ -52,8 +69,7 @@ class EpisodeWriter:
     """Demultiplexes helper messages into frame files, index rows and events."""
 
     def __init__(self, root=None, title=None, tag=None, tags=None):
-        root = Path(root) if root else DEFAULT_ROOT
-        root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        root = mkdir_private(Path(root) if root else DEFAULT_ROOT)
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         base = "%s-%s" % (stamp, slug(title))
         path, n = root / base, 1
@@ -61,7 +77,9 @@ class EpisodeWriter:
             n += 1
             path = root / ("%s-%d" % (base, n))
         path.mkdir(mode=0o700)
+        os.chmod(path, 0o700)
         (path / "frames").mkdir(mode=0o700)
+        os.chmod(path / "frames", 0o700)
         self.path = path
         self.meta = {"title": title or "Untitled session", "created": datetime.now().isoformat(timespec="seconds"),
                      "inktrace_version": 1}
@@ -90,7 +108,9 @@ class EpisodeWriter:
             import base64
             data = base64.b64decode(msg["jpeg"], validate=True)
             name = "%06d.jpg" % seq
-            (self.path / "frames" / name).write_bytes(data)
+            frame_path = self.path / "frames" / name
+            frame_path.write_bytes(data)
+            os.chmod(frame_path, 0o600)
             self._row({"type": "frame", "seq": seq, "t": msg["t"],
                        "file": "frames/" + name, "w": msg.get("w"), "h": msg.get("h")})
             self.stats["frames"] += 1

@@ -7,7 +7,7 @@ import threading
 import time
 from pathlib import Path
 
-from .episode import EpisodeWriter
+from .episode import EpisodeWriter, mkdir_private
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 PKG_DIR = Path(__file__).resolve().parent
@@ -30,7 +30,7 @@ def build_helper(force=False):
         return HELPER
     if not SWIFT_SRC.exists():
         raise Problem("Missing capture source: %s" % SWIFT_SRC)
-    HELPER.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    mkdir_private(HELPER.parent)
     log("  Building capture helper (swiftc -O)…")
     result = subprocess.run(["xcrun", "swiftc", "-O", str(SWIFT_SRC), "-o", str(HELPER)],
                             capture_output=True, text=True)
@@ -54,11 +54,6 @@ def list_targets():
     if "error" in msg or msg.get("type") == "error":
         raise Problem(msg.get("message", "Could not list displays/windows."))
     return msg.get("displays", []), msg.get("windows", [])
-
-
-def list_windows():
-    _, windows = list_targets()
-    return windows
 
 
 def pick_target(displays, windows):
@@ -113,7 +108,16 @@ def record(title=None, root=None, fps=2.0, screen=False, tag=None, check=None, c
         kind, index, target = chooser(displays, windows)
     app = target.get("app", "Screen" if kind == "display" else "App")
 
-    cmd = [str(HELPER), "capture", "display", str(index), str(fps)] if kind == "display" else [str(HELPER), "capture", str(index), str(fps)]
+    target_id = target.get("id")
+    if kind == "display":
+        if target_id is not None:
+            cmd = [str(HELPER), "capture", "display-id", str(target_id), str(fps)]
+        else:
+            cmd = [str(HELPER), "capture", "display", str(index), str(fps)]
+    elif target_id is not None:
+        cmd = [str(HELPER), "capture", "window-id", str(target_id), str(fps)]
+    else:
+        cmd = [str(HELPER), "capture", str(index), str(fps)]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
     writer = EpisodeWriter(root=root, title=title or (app + " session"), tags=tag)
     state = {"error": None, "done": threading.Event()}

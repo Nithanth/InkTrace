@@ -153,6 +153,8 @@ def _downscale(jpeg_bytes, max_edge):
 
 
 def parse_labels(raw, steps):
+    if not isinstance(raw, str):
+        raise ValueError("non-string model output")
     obj = json.loads(raw.strip())
     if not isinstance(obj, dict) or not isinstance(obj.get("actions"), list):
         raise ValueError("missing actions")
@@ -173,6 +175,8 @@ def parse_labels(raw, steps):
 
 
 def parse_recon(raw, max_step):
+    if not isinstance(raw, str):
+        raise ValueError("non-string model output")
     obj = json.loads(raw.strip())
     out = {"corrections": {}, "summary": str(obj.get("summary", ""))[:300],
            "completion": obj.get("completion") if obj.get("completion") in ("complete", "partial", "unknown") else "unknown"}
@@ -251,8 +255,10 @@ def annotate_actions(actions, episode_path, send, quiet=False, workers=1):
             warnings.append(warning)
             if last_raw:
                 try:
-                    with open(episode_path / "annotate-debug.log", "a", encoding="utf-8") as fh:
+                    debug_path = episode_path / "annotate-debug.log"
+                    with open(debug_path, "a", encoding="utf-8") as fh:
                         fh.write("\n=== batch starting step %s raw output ===\n%s\n" % (b[0]["step"], last_raw[:2000]))
+                    os.chmod(debug_path, 0o600)
                 except OSError:
                     pass
     return warnings
@@ -341,6 +347,11 @@ def annotate_episode(episode_path, model=ol.MODEL, send=None, check_model=True, 
             for row in rows_out:
                 fh.write(json.dumps(row, separators=(",", ":")) + "\n")
         os.chmod(trace_path, 0o600)
+    if force and (episode_path / "trace.reviewed.jsonl").exists():
+        warnings.append(
+            "trace.reviewed.jsonl exists and still takes precedence over trace.inkling.jsonl; "
+            "remove it or re-run `inktrace review` to use the new labels."
+        )
     annot = {"model": model, "actions": len(rows_out), "labeled": labeled,
              "summary": recon["summary"], "completion": recon["completion"],
              "corrections": len(recon["corrections"]), "warnings": warnings}

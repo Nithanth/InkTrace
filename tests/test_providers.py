@@ -1,10 +1,13 @@
+import os
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from inktrace.ollama import chat_path, parse_endpoint, require_allowed, OllamaProblem
+from inktrace import ollama as ol
+from inktrace.ollama import chat_path, parse_endpoint, require_allowed, resolve_model, OllamaProblem
 
 
 class TestEndpoints(unittest.TestCase):
@@ -53,6 +56,38 @@ class TestRemoteGuardrail(unittest.TestCase):
     def test_public_api_blocked_by_default(self):
         with self.assertRaises(OllamaProblem):
             require_allowed("https://api.openai.com", allow_remote=False)
+
+
+class TestModelResolutionAndErrors(unittest.TestCase):
+    def test_resolve_model_prefers_exact_over_family_prefix(self):
+        installed = ["qwen2.5vl:3b", "qwen2.5vl:7b"]
+        with mock.patch.object(ol, "installed_models", return_value=installed):
+            self.assertEqual(resolve_model("qwen2.5vl:7b"), "qwen2.5vl:7b")
+            self.assertEqual(resolve_model("qwen2.5vl"), "qwen2.5vl:3b")
+            self.assertEqual(resolve_model("missing:7b"), "missing:7b")
+
+    def test_post_handles_dict_error_body(self):
+        class FakeReply:
+            status = 400
+            def read(self, n=-1):
+                return b'{"error": {"message": "bad request"}}'
+
+        class FakeConn:
+            def request(self, *a, **kw): pass
+            def getresponse(self): return FakeReply()
+            def close(self): pass
+
+        with mock.patch.object(ol, "_connect", return_value=FakeConn()):
+            with self.assertRaises(OllamaProblem) as ctx:
+                ol._post("/api/chat", {}, 10)
+            self.assertIn("bad request", str(ctx.exception))
+
+    def test_openai_api_key_not_used_for_third_party_host(self):
+        with mock.patch.dict(os.environ, {"OPENAI_API_KEY": "sk-secret"}, clear=False):
+            os.environ.pop("INKTRACE_API_KEY", None)
+            with self.assertRaises(OllamaProblem):
+                ol.openai_chat("m1", [{"role": "user", "content": "hi"}],
+                               endpoint="https://inference.us-west.modal.direct")
 
 
 if __name__ == "__main__":

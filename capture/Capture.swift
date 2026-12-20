@@ -61,6 +61,7 @@ func windowInfo(_ w: SCWindow, _ i: Int, frame: CGRect? = nil) -> [String: Any] 
     let f = frame ?? w.frame
     return ["i": i,
             "kind": "window",
+            "id": Int(w.windowID),
             "app": w.owningApplication?.applicationName ?? "App",
             "title": w.title ?? "Untitled",
             "x": f.origin.x, "y": f.origin.y,
@@ -315,21 +316,31 @@ func preflight(screen: Bool, accessibility: Bool) {
     }
 }
 
-func captureMain(kind: String, index: Int, fps: Double) {
+func captureMain(kind: String, selector: Int, byId: Bool, fps: Double) {
     preflight(screen: true, accessibility: true)
     let (displays, windows, allWindows) = listTargets()
     let targetInfo: [String: Any]
     if kind == "display" {
-        guard displays.indices.contains(index) else { fail("Display index out of range.") }
-        let display = displays[index]
+        let match: (offset: Int, element: SCDisplay)?
+        if byId {
+            match = displays.enumerated().first { Int($0.element.displayID) == selector }
+        } else {
+            match = displays.indices.contains(selector) ? (selector, displays[selector]) : nil
+        }
+        guard let (idx, display) = match else { fail("Display not found.") }
         session = Session(display: display, fps: fps)
-        targetInfo = displayInfo(display, index)
+        targetInfo = displayInfo(display, idx)
     } else {
-        guard windows.indices.contains(index) else { fail("Window index out of range.") }
-        let window = windows[index]
+        let match: (offset: Int, element: SCWindow)?
+        if byId {
+            match = windows.enumerated().first { Int($0.element.windowID) == selector }
+        } else {
+            match = windows.indices.contains(selector) ? (selector, windows[selector]) : nil
+        }
+        guard let (idx, window) = match else { fail("Window no longer available.") }
         let frame = compositeFrame(window, in: allWindows)
         session = Session(window: window, frame: frame, fps: fps)
-        targetInfo = windowInfo(window, index, frame: frame)
+        targetInfo = windowInfo(window, idx, frame: frame)
     }
     emit(["type": "start", "t": 0.0, "fps": fps, "window": targetInfo])
 
@@ -351,7 +362,8 @@ func captureMain(kind: String, index: Int, fps: Double) {
     FileHandle.standardInput.readabilityHandler = { handle in
         let data = handle.availableData
         if data.isEmpty || String(data: data, encoding: .utf8)?.contains("stop") == true {
-            session.finish()
+            handle.readabilityHandler = nil
+            DispatchQueue.main.async { session.finish() }
         }
     }
 
@@ -377,13 +389,19 @@ if args.count >= 2, args[1] == "list" {
             windowInfo($1, $0, frame: compositeFrame($1, in: allWindows))
         },
     ])
+} else if args.count >= 4, args[1] == "capture", args[2] == "display-id", let targetId = Int(args[3]) {
+    let fps = args.count >= 5 ? min(4.0, max(0.5, Double(args[4]) ?? 2.0)) : 2.0
+    captureMain(kind: "display", selector: targetId, byId: true, fps: fps)
+} else if args.count >= 4, args[1] == "capture", args[2] == "window-id", let targetId = Int(args[3]) {
+    let fps = args.count >= 5 ? min(4.0, max(0.5, Double(args[4]) ?? 2.0)) : 2.0
+    captureMain(kind: "window", selector: targetId, byId: true, fps: fps)
 } else if args.count >= 4, args[1] == "capture", args[2] == "display", let index = Int(args[3]) {
     let fps = args.count >= 5 ? min(4.0, max(0.5, Double(args[4]) ?? 2.0)) : 2.0
-    captureMain(kind: "display", index: index, fps: fps)
+    captureMain(kind: "display", selector: index, byId: false, fps: fps)
 } else if args.count >= 3, args[1] == "capture", let index = Int(args[2]) {
     let fps = args.count >= 4 ? min(4.0, max(0.5, Double(args[3]) ?? 2.0)) : 2.0
-    captureMain(kind: "window", index: index, fps: fps)
+    captureMain(kind: "window", selector: index, byId: false, fps: fps)
 } else {
-    emit(["type": "error", "message": "usage: inktrace-capture list | capture [display] <index> [fps]"])
+    emit(["type": "error", "message": "usage: inktrace-capture list | capture [display|display-id|window-id] <index-or-id> [fps]"])
     exit(2)
 }

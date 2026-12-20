@@ -80,6 +80,46 @@ class TestGrouping(unittest.TestCase):
         self.assertEqual(actions[0]["action"], "keypress")
         self.assertEqual(actions[0]["input"]["key"], "backspace")
 
+    def test_leading_backspaces_and_modifier_backspace_stay_keypresses(self):
+        events = [
+            key(1, 1.0, "", keycode=51),
+            key(2, 1.15, "", keycode=51),
+            key(3, 1.3, "A"),
+            key(4, 1.4, "0"),
+            key(5, 1.5, "7"),
+        ]
+        actions = group_actions(events)
+        self.assertEqual([a["action"] for a in actions], ["keypress", "keypress", "type"])
+        self.assertEqual(actions[0]["input"]["key"], "backspace")
+        self.assertEqual(actions[1]["input"]["key"], "backspace")
+        self.assertEqual(actions[2]["input"]["text"], "A07")
+
+        mod_bs = group_actions([key(1, 1.0, "", keycode=51, flags=["opt"])])
+        self.assertEqual(mod_bs[0]["action"], "keypress")
+        self.assertEqual(mod_bs[0]["input"]["key"], "backspace")
+        self.assertEqual(mod_bs[0]["input"]["flags"], ["opt"])
+
+        only_bs = group_actions([key(1, 1.0, "", keycode=51), key(2, 1.1, "", keycode=51)])
+        self.assertEqual([a["action"] for a in only_bs], ["keypress", "keypress"])
+
+    def test_drag_survives_intervening_scroll(self):
+        events = [
+            ev(1, 1.0, "mouse_down", x=200, y=300, button="left"),
+            ev(2, 1.2, "scroll", x=250, y=300, dx=0, dy=-1),
+            ev(3, 1.5, "mouse_up", x=500, y=300, button="left"),
+        ]
+        actions = group_actions(events)
+        self.assertEqual(actions[0]["action"], "drag")
+        self.assertEqual(actions[0]["event_refs"], [1, 3])
+        self.assertEqual(actions[0]["input"]["x2"], 500)
+
+    def test_right_click_pairs_down_up(self):
+        actions = group_actions(click(1, 1.0, button="right"))
+        self.assertEqual(len(actions), 1)
+        self.assertEqual(actions[0]["action"], "click")
+        self.assertEqual(actions[0]["input"]["button"], "right")
+        self.assertEqual(actions[0]["event_refs"], [1, 101])
+
     def test_cmd_key_is_keypress_not_type(self):
         actions = group_actions([key(1, 1.0, "\x13", keycode=1, flags=["ctrl", "cmd"])])
         self.assertEqual(actions[0]["action"], "keypress")

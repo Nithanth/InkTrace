@@ -32,16 +32,17 @@ ollama_image = (
 )
 
 
-def wait_for_ollama(base_url, timeout=900):
-    """Poll the tunnel until Ollama answers and the model is pulled."""
+def wait_for_ollama(base_url, model, timeout=900):
+    """Poll the tunnel until Ollama answers and the requested model is pulled."""
     deadline = time.time() + timeout
     last_note = ""
+    base_name = model.split(":")[0]
     while time.time() < deadline:
         try:
             with urllib.request.urlopen(base_url + "/api/tags", timeout=10) as r:
                 tags = json.loads(r.read())
             names = [m.get("name", "") for m in tags.get("models", [])]
-            if any("inkling" in n for n in names):
+            if any(n == model or n.startswith(base_name + ":") for n in names):
                 return names
             note = "ollama up, pulling model (%d models so far)" % len(names)
         except Exception:
@@ -86,11 +87,12 @@ def main():
         tunnel = sb.tunnels()[11434]
         url = tunnel.url.rstrip("/")
         print(f"tunnel: {url}", flush=True)
-        names = wait_for_ollama(url)
-        print(f"model ready: {[n for n in names if 'inkling' in n]}", flush=True)
+        names = wait_for_ollama(url, args.model)
+        base_name = args.model.split(":")[0]
+        print(f"model ready: {[n for n in names if n == args.model or n.startswith(base_name + ':')]}", flush=True)
         print()
         print("annotate with:")
-        print(f"  ./inktrace annotate --endpoint {url} --model {args.model} --allow-remote")
+        print(f"  inktrace annotate --endpoint {url} --model {args.model} --allow-remote")
         print()
         print("sandbox is running (per-second billing). Ctrl-C here to terminate it.")
         while True:

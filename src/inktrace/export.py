@@ -15,10 +15,11 @@ import hashlib
 import json
 import os
 import shutil
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .episode import DEFAULT_ROOT, episode_tags, list_episodes, load_episode, normalize_tags
+from .episode import DEFAULT_ROOT, episode_tags, list_episodes, load_episode, mkdir_private, normalize_tags
 from .validate import load_valid_trace
 
 DATASET_ROOT = Path.home() / ".inktrace" / "datasets"
@@ -81,6 +82,12 @@ def image_export_name(episode_slug, frame_ref):
     return "%s-%s" % (episode_slug, Path(frame_ref).name)
 
 
+def _dpo_compatible(orig_action, chosen_action):
+    if orig_action == chosen_action:
+        return True
+    return {orig_action, chosen_action} <= {"click", "double_click"}
+
+
 def export_dataset(episodes, name, out_root=None, formats=("grounding", "sft", "dpo"),
                    redact=False, eval_fraction=0.1):
     """Export validated episodes into a portable dataset directory."""
@@ -103,12 +110,12 @@ def export_dataset(episodes, name, out_root=None, formats=("grounding", "sft", "
         meta, _ = load_episode(ep)
         validated.append((ep, meta, rows, source))
 
-    out_root = Path(out_root) if out_root else DATASET_ROOT
-    out_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    out_root = mkdir_private(Path(out_root) if out_root else DATASET_ROOT)
     dest = out_root / name
-    if dest.exists():
-        shutil.rmtree(dest)
-    (dest / "images").mkdir(parents=True, mode=0o700)
+    staging = Path(tempfile.mkdtemp(prefix=".%s.tmp-" % name, dir=out_root))
+    os.chmod(staging, 0o700)
+    (staging / "images").mkdir(mode=0o700)
+    os.chmod(staging / "images", 0o700)
 
     manifest = {"name": name, "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 "inktrace_trace_version": 1, "redact_text": redact,
@@ -120,133 +127,153 @@ def export_dataset(episodes, name, out_root=None, formats=("grounding", "sft", "
                                           "human_rows": 0, "skipped_rows": 0}}
     grounding_rows, sft_rows, dpo_rows = [], [], []
 
-    for ep, meta, rows, source in validated:
-        slug = ep.name
-        split = split_for(slug, eval_fraction)
-        manifest["stats"]["episodes"] += 1
-        manifest["stats"][split + "_episodes"] += 1
+    try:
+        for ep, meta, rows, source in validated:
+            slug = ep.name
+            split = split_for(slug, eval_fraction)
+            manifest["stats"]["episodes"] += 1
+            manifest["stats"][split + "_episodes"] += 1
 
-        # bundle referenced images (hardlink when possible, copy otherwise)
-        refs = set()
-        for row in rows:
-            refs.update(f for f in (row.get("pre_frame"), row.get("post_frame")) if f)
-        copied = {}
-        for ref in sorted(refs):
-            src = ep / ref
-            img_name = image_export_name(slug, ref)
-            target = dest / "images" / img_name
-            try:
-                os.link(src, target)
-            except OSError:
+            # copy referenced images so exported datasets never mutate raw episode frames
+            refs = set()
+            for row in rows:
+                refs.update(f for f in (row.get("pre_frame"), row.get("post_frame")) if f)
+            copied = {}
+            for ref in sorted(refs):
+                src = ep / ref
+                img_name = image_export_name(slug, ref)
+                target = staging / "images" / img_name
                 shutil.copyfile(src, target)
-            copied[ref] = "images/" + img_name
+                os.chmod(target, 0o600)
+                copied[ref] = "images/" + img_name
 
-        kept = []
-        for idx, row in enumerate(rows):
-            usable = (row["review_state"] != "rejected" and row.get("pre_frame") in copied)
-            if not usable:
-                manifest["stats"]["skipped_rows"] += 1
-                continue
-            ls = row["label_source"]
-            key = {"inkling": "inkling_rows", "mechanical": "mechanical_rows"}.get(ls, "human_rows")
-            manifest["stats"][key] += 1
-            kept.append((idx, row))
-            if "grounding" in formats and row["action"] in ("click", "double_click") and row.get("target"):
-                inp = row["input"]
-                if inp.get("windowed") and inp.get("x_rel") is not None:
-                    g_row = {
-                        "image": copied[row["pre_frame"]],
-                        "target": row["target"],
-                        "x": inp["x_rel"], "y": inp["y_rel"],
+            kept = []
+            for idx, row in enumerate(rows):
+                usable = (row["review_state"] != "rejected" and row.get("pre_frame") in copied)
+                if not usable:
+                    manifest["stats"]["skipped_rows"] += 1
+                    continue
+                ls = row["label_source"]
+                key = {"inkling": "inkling_rows", "mechanical": "mechanical_rows"}.get(ls, "human_rows")
+                manifest["stats"][key] += 1
+                kept.append((idx, row))
+                if "grounding" in formats and row["action"] in ("click", "double_click") and row.get("target"):
+                    inp = row["input"]
+                    if inp.get("windowed") and inp.get("x_rel") is not None:
+                        g_row = {
+                            "image": copied[row["pre_frame"]],
+                            "target": row["target"],
+                            "x": inp["x_rel"], "y": inp["y_rel"],
+                            "episode": slug, "step": row["step"], "split": split,
+                            "label_source": ls,
+                        }
+                        if inp.get("bbox_rel"):
+                            g_row["bbox"] = inp["bbox_rel"]
+                            manifest["stats"]["grounding_with_bbox"] += 1
+                        ax = inp.get("ax") if isinstance(inp.get("ax"), dict) else None
+                        if ax and ax.get("role"):
+                            g_row["ax_role"] = ax["role"]
+                        grounding_rows.append(g_row)
+                        manifest["stats"]["grounding"] += 1
+            if "sft" in formats:
+                instruction = meta.get("title", "complete the task")
+                kept_rows = [r for _, r in kept]
+                for pos, row in enumerate(kept_rows):
+                    inp = row["input"]
+                    s_row = {
                         "episode": slug, "step": row["step"], "split": split,
-                        "label_source": ls,
+                        "instruction": instruction,
+                        "image": copied[row["pre_frame"]],
+                        "post_image": copied.get(row.get("post_frame")),
+                        "history": history_lines(kept_rows, pos, redact=redact),
+                        "output": action_output(row, redact=redact),
+                        "t_ms": row["t_ms"], "label_source": row["label_source"],
                     }
                     if inp.get("bbox_rel"):
-                        g_row["bbox"] = inp["bbox_rel"]
-                        manifest["stats"]["grounding_with_bbox"] += 1
-                    ax = inp.get("ax") if isinstance(inp.get("ax"), dict) else None
-                    if ax and ax.get("role"):
-                        g_row["ax_role"] = ax["role"]
-                    grounding_rows.append(g_row)
-                    manifest["stats"]["grounding"] += 1
-        if "sft" in formats:
-            instruction = meta.get("title", "complete the task")
-            kept_rows = [r for _, r in kept]
-            for pos, row in enumerate(kept_rows):
-                inp = row["input"]
-                s_row = {
-                    "episode": slug, "step": row["step"], "split": split,
-                    "instruction": instruction,
-                    "image": copied[row["pre_frame"]],
-                    "post_image": copied.get(row.get("post_frame")),
-                    "history": history_lines(kept_rows, pos, redact=redact),
-                    "output": action_output(row, redact=redact),
-                    "t_ms": row["t_ms"], "label_source": row["label_source"],
-                }
-                if inp.get("bbox_rel"):
-                    s_row["target_bbox"] = inp["bbox_rel"]
-                if row.get("intent"):
-                    s_row["intent"] = row["intent"]
-                if row.get("effect"):
-                    s_row["effect"] = row["effect"]
-                if row.get("evidence"):
-                    s_row["evidence"] = row["evidence"]
-                if row.get("error_visible") is not None:
-                    s_row["error_visible"] = row["error_visible"]
-                if row.get("correction_of") is not None:
-                    s_row["correction_of"] = row["correction_of"]
-                sft_rows.append(s_row)
-                manifest["stats"]["sft"] += 1
-        if "dpo" in formats:
-            instruction = meta.get("title", "complete the task")
-            kept_rows = [r for _, r in kept]
-            by_step = {r["step"]: (pos, r) for pos, r in enumerate(kept_rows)}
-            for row in kept_rows:
-                orig_step = row.get("correction_of")
-                if orig_step not in by_step:
-                    continue
-                orig_pos, orig = by_step[orig_step]
-                pair = {
-                    "episode": slug, "split": split, "instruction": instruction,
-                    "rejected_step": orig["step"], "chosen_step": row["step"],
-                    "image": copied[orig["pre_frame"]],
-                    "history": history_lines(kept_rows, orig_pos, redact=redact),
-                    "chosen": action_output(row, redact=redact),
-                    "rejected": action_output(orig, redact=redact),
-                    "recovery_image": copied[row["pre_frame"]],
-                    "recovery_post_image": copied.get(row.get("post_frame")),
-                    "label_source": row["label_source"],
-                }
-                err = next((r for r in kept_rows
-                            if orig["step"] < r["step"] < row["step"] and r.get("error_visible")), None)
-                if err:
-                    if err.get("post_frame") in copied:
-                        pair["error_image"] = copied[err["post_frame"]]
-                    if err.get("effect"):
-                        pair["error_effect"] = err["effect"]
-                dpo_rows.append(pair)
-                manifest["stats"]["dpo"] += 1
-        ep_entry = {
-            "episode": slug, "split": split, "rows": len(rows), "exported_rows": len(kept),
-            "trace_source": source, "title": meta.get("title"),
-            "completion": _completion(ep),
-        }
-        tags = episode_tags(meta)
-        if tags:
-            ep_entry["tags"] = tags
-        chk = meta.get("check")
-        if isinstance(chk, dict) and "passed" in chk:
-            ep_entry["check"] = chk
-            manifest["stats"]["check_passed" if chk["passed"] else "check_failed"] += 1
-        manifest["episodes"].append(ep_entry)
+                        s_row["target_bbox"] = inp["bbox_rel"]
+                    if row.get("intent"):
+                        s_row["intent"] = row["intent"]
+                    if row.get("effect"):
+                        s_row["effect"] = row["effect"]
+                    if row.get("evidence"):
+                        s_row["evidence"] = row["evidence"]
+                    if row.get("error_visible") is not None:
+                        s_row["error_visible"] = row["error_visible"]
+                    if row.get("correction_of") is not None:
+                        s_row["correction_of"] = row["correction_of"]
+                    sft_rows.append(s_row)
+                    manifest["stats"]["sft"] += 1
+            if "dpo" in formats:
+                instruction = meta.get("title", "complete the task")
+                kept_rows = [r for _, r in kept]
+                by_step = {r["step"]: (pos, r) for pos, r in enumerate(kept_rows)}
+                for row in kept_rows:
+                    orig_step = row.get("correction_of")
+                    if orig_step not in by_step:
+                        continue
+                    orig_pos, orig = by_step[orig_step]
+                    if not _dpo_compatible(orig["action"], row["action"]):
+                        continue
+                    pair = {
+                        "episode": slug, "split": split, "instruction": instruction,
+                        "rejected_step": orig["step"], "chosen_step": row["step"],
+                        "image": copied[orig["pre_frame"]],
+                        "history": history_lines(kept_rows, orig_pos, redact=redact),
+                        "chosen": action_output(row, redact=redact),
+                        "rejected": action_output(orig, redact=redact),
+                        "recovery_image": copied[row["pre_frame"]],
+                        "recovery_post_image": copied.get(row.get("post_frame")),
+                        "label_source": row["label_source"],
+                    }
+                    err = next((r for r in kept_rows
+                                if orig["step"] < r["step"] < row["step"] and r.get("error_visible")), None)
+                    if err:
+                        if err.get("post_frame") in copied:
+                            pair["error_image"] = copied[err["post_frame"]]
+                        if err.get("effect"):
+                            pair["error_effect"] = err["effect"]
+                    dpo_rows.append(pair)
+                    manifest["stats"]["dpo"] += 1
+            ep_entry = {
+                "episode": slug, "split": split, "rows": len(rows), "exported_rows": len(kept),
+                "trace_source": source, "title": meta.get("title"),
+                "completion": _completion(ep),
+            }
+            tags = episode_tags(meta)
+            if tags:
+                ep_entry["tags"] = tags
+            chk = meta.get("check")
+            if isinstance(chk, dict) and "passed" in chk:
+                ep_entry["check"] = chk
+                manifest["stats"]["check_passed" if chk["passed"] else "check_failed"] += 1
+            manifest["episodes"].append(ep_entry)
 
-    if "grounding" in formats:
-        _write_jsonl(dest / "grounding.jsonl", grounding_rows)
-    if "sft" in formats:
-        _write_jsonl(dest / "sft.jsonl", sft_rows)
-    if "dpo" in formats:
-        _write_jsonl(dest / "dpo.jsonl", dpo_rows)
-    (dest / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        if "grounding" in formats:
+            _write_jsonl(staging / "grounding.jsonl", grounding_rows)
+        if "sft" in formats:
+            _write_jsonl(staging / "sft.jsonl", sft_rows)
+        if "dpo" in formats:
+            _write_jsonl(staging / "dpo.jsonl", dpo_rows)
+        manifest_path = staging / "manifest.json"
+        manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        os.chmod(manifest_path, 0o600)
+
+        backup = None
+        if dest.exists():
+            backup = Path(tempfile.mkdtemp(prefix=".%s.old-" % name, dir=out_root))
+            backup.rmdir()
+            os.replace(dest, backup)
+        try:
+            os.replace(staging, dest)
+        except Exception:
+            if backup and backup.exists():
+                os.replace(backup, dest)
+            raise
+        if backup and backup.exists():
+            shutil.rmtree(backup, ignore_errors=True)
+    except Exception:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
     return dest, manifest
 
 
@@ -264,6 +291,7 @@ def _write_jsonl(path, rows):
     with open(path, "x", encoding="utf-8") as fh:
         for row in rows:
             fh.write(json.dumps(row, separators=(",", ":")) + "\n")
+    os.chmod(path, 0o600)
 
 
 def resolve_episodes(names, root=None, all_episodes=False, tag=None,

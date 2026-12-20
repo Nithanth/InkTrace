@@ -64,12 +64,13 @@ class TestConfig(unittest.TestCase):
             self.assertEqual(rt2["mode"], "local")
             self.assertFalse(rt2["allow_remote"])
 
-            # one-off different remote --endpoint still requires --allow-remote
+            # one-off different remote --endpoint still requires --allow-remote and doesn't leak saved key
             args_other = argparse.Namespace(
                 provider="openai", endpoint="https://other.example.com",
                 model="x", allow_remote=False, local=False)
             rt3 = cfg_mod.resolve_runtime(args_other, config_path=p)
             self.assertFalse(rt3["allow_remote"])
+            self.assertIsNone(rt3["api_key"])
 
             # trailing slash on matching saved remote endpoint still matches
             args_same = argparse.Namespace(
@@ -100,6 +101,16 @@ class TestConfig(unittest.TestCase):
                 self.assertEqual(saved["provider"], "openai")
                 self.assertEqual(saved["endpoint"], "http://127.0.0.1:8080")
                 self.assertEqual(saved["model"], "mlx-community/Qwen2.5-VL-7B-Instruct-4bit")
+                self.assertIsNone(saved["api_key"])
+
+                # Switching remote -> local clears saved remote api_key
+                args_rem = argparse.Namespace(
+                    config_action="remote", endpoint="https://example.com",
+                    model="m1", provider="openai", api_key="secret-key-123456")
+                cli.cmd_config(args_rem)
+                self.assertEqual(cfg_mod.load_config(cfg_mod.CONFIG_PATH)["api_key"], "secret-key-123456")
+                cli.cmd_config(args_mlx)
+                self.assertIsNone(cfg_mod.load_config(cfg_mod.CONFIG_PATH)["api_key"])
             finally:
                 cfg_mod.CONFIG_PATH = old_path
 

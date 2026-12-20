@@ -79,6 +79,10 @@ class TestCli(unittest.TestCase):
             sys.stdin = sys.__stdin__
         self.assertEqual(rc, 1)
 
+    def test_show_missing_episode_returns_clean_error(self):
+        rc = main(["show", "/nonexistent/inktrace/episode"])
+        self.assertEqual(rc, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

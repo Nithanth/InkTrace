@@ -70,6 +70,16 @@ class TestValidation(unittest.TestCase):
         errors = validate_row(row, 1)
         self.assertTrue(any("x_rel" in e for e in errors))
 
+        out_row = good_row()
+        out_row["input"]["windowed"] = False
+        out_row["input"]["x_rel"] = 4.9
+        out_row["input"]["y_rel"] = -3.5
+        self.assertEqual(validate_row(out_row, 1), [])
+
+        nan_row = good_row()
+        nan_row["input"]["x_rel"] = float("nan")
+        self.assertTrue(any("x_rel" in e for e in validate_row(nan_row, 1)))
+
     def test_drag_and_bbox_validation(self):
         row = good_row()
         row["action"] = "drag"
@@ -113,7 +123,7 @@ class TestExport(unittest.TestCase):
         self.assertTrue((dest / row["image"]).exists())
         self.assertEqual(row["target"], "code field")
         self.assertEqual(row["x"], 0.5)
-        self.assertEqual(row["split"], row["split"])  # present
+        self.assertIn(row["split"], ("train", "eval"))
         self.assertEqual(row["label_source"], "inkling")
 
     def test_sft_rows_shape(self):
@@ -265,6 +275,26 @@ class TestExport(unittest.TestCase):
         self.assertEqual(marker.read_text(), before)
         with self.assertRaises(ExportProblem):
             self.export(eval_fraction=1.5)
+
+    def test_export_permissions_and_isolated_image_copies(self):
+        dest, _ = self.export()
+        self.assertEqual(oct(os.stat(dest / "manifest.json").st_mode & 0o777), "0o600")
+        self.assertEqual(oct(os.stat(dest / "sft.jsonl").st_mode & 0o777), "0o600")
+        imgs = sorted((dest / "images").iterdir())
+        self.assertEqual(oct(os.stat(imgs[0]).st_mode & 0o777), "0o600")
+        raw_frame = self.ep / "frames" / "000001.jpg"
+        orig_bytes = raw_frame.read_bytes()
+        imgs[0].write_bytes(b"mutated")
+        self.assertEqual(raw_frame.read_bytes(), orig_bytes)
+
+    def test_dpo_skips_incompatible_action_types(self):
+        trace_path = self.ep / "trace.inkling.jsonl"
+        rows = [json.loads(l) for l in trace_path.read_text().splitlines()]
+        # Point step 5 (type) at step 1 (click) — incompatible action types must not emit a DPO pair
+        rows[4]["correction_of"] = 1
+        trace_path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        _, manifest = self.export()
+        self.assertEqual(manifest["stats"]["dpo"], 0)
 
 
 if __name__ == "__main__":

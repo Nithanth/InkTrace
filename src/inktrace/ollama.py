@@ -42,6 +42,10 @@ def require_allowed(endpoint, allow_remote, provider="ollama"):
             "machine. If this is your own VM or a provider you trust, re-run with --allow-remote." % host)
 
 
+def is_openai_host(host):
+    return host == "api.openai.com" or host.endswith(".openai.com")
+
+
 def _connect(host, port, use_tls, timeout):
     cls = http.client.HTTPSConnection if use_tls else http.client.HTTPConnection
     return cls(host, port, timeout=timeout)
@@ -53,20 +57,19 @@ def _post(path, body, timeout, endpoint=None):
     try:
         client.request("POST", path, json.dumps(body).encode(), {"Content-Type": "application/json"})
         reply = client.getresponse()
-        raw = reply.read()
+        raw = reply.read(8 * 1024 * 1024 + 1)
         if len(raw) > 8 * 1024 * 1024:
             raise OllamaProblem("Response too large.")
         if reply.status != 200:
             detail = ""
             try:
-                detail = json.loads(raw).get("error", "")[:200]
-                if isinstance(detail, dict):
-                    detail = str(detail)[:200]
-            except (ValueError, AttributeError):
+                err = json.loads(raw).get("error", "")
+                detail = (json.dumps(err) if isinstance(err, dict) else str(err))[:200]
+            except (ValueError, AttributeError, TypeError):
                 pass
             raise OllamaProblem("HTTP %d for %s. %s" % (reply.status, path, detail))
         return json.loads(raw)
-    except (OSError, http.client.HTTPException) as exc:
+    except (OSError, http.client.HTTPException, ValueError) as exc:
         raise OllamaProblem("Cannot reach model server at %s:%d." % (host, port)) from exc
     finally:
         client.close()
@@ -89,18 +92,28 @@ def installed_models(endpoint=None):
         client.close()
 
 
+def _match_model(want, installed):
+    for name in installed:
+        if name == want:
+            return name
+    if ":" not in want:
+        for name in installed:
+            if name.startswith(want + ":"):
+                return name
+    return None
+
+
 def resolve_model(preferred=None, endpoint=None):
     installed = installed_models(endpoint)
     if not installed:
         raise OllamaProblem(
-            "No models found (or server unreachable). Try:  ollama pull inkling-2-mini  (or qwen2.5vl:7b)")
-    candidates = [preferred, MODEL, "qwen2.5vl:7b", "qwen2.5vl:3b", "gemma3:4b"]
-    for want in candidates:
-        if not want:
-            continue
-        for name in installed:
-            if name == want or name.startswith(want.split(":")[0] + ":"):
-                return name
+            "No models found (or server unreachable). Try:  ollama pull qwen2.5vl:7b")
+    if preferred:
+        return _match_model(preferred, installed) or preferred
+    for want in (MODEL, "qwen2.5vl:7b", "qwen2.5vl:3b", "gemma3:4b"):
+        match = _match_model(want, installed)
+        if match:
+            return match
     return installed[0]
 
 
@@ -147,9 +160,11 @@ def openai_chat(model, messages, schema=None, timeout=240, endpoint=None, api_ke
     """OpenAI-compatible chat completions — works for Modal, vLLM, OpenRouter, MLX, LM Studio, OpenAI."""
     endpoint = endpoint or "https://api.openai.com"
     host, port, use_tls = parse_endpoint(endpoint)
-    api_key = api_key or os.environ.get("INKTRACE_API_KEY") or os.environ.get("OPENAI_API_KEY")
+    env_key = os.environ.get("INKTRACE_API_KEY") or (os.environ.get("OPENAI_API_KEY") if is_openai_host(host) else None)
+    api_key = api_key or env_key
     if not api_key and host not in LOOPBACK_HOSTS:
-        raise OllamaProblem("Set INKTRACE_API_KEY (or OPENAI_API_KEY) for the openai provider.")
+        hint = "INKTRACE_API_KEY or OPENAI_API_KEY" if is_openai_host(host) else "INKTRACE_API_KEY (or --api-key via `inktrace config remote`)"
+        raise OllamaProblem("Set %s for the openai provider." % hint)
     converted = []
     for msg in messages:
         if msg.get("images"):
@@ -185,8 +200,9 @@ def openai_chat(model, messages, schema=None, timeout=240, endpoint=None, api_ke
                 detail = raw[:200].decode("utf-8", "replace")
                 raise OllamaProblem("HTTP %d from openai provider. %s" % (reply.status, detail))
             data = json.loads(raw)
-            return data["choices"][0]["message"]["content"]
-        except (OSError, http.client.HTTPException, KeyError, IndexError) as exc:
+            content = data["choices"][0]["message"].get("content")
+            return content if isinstance(content, str) else ""
+        except (OSError, http.client.HTTPException, KeyError, IndexError, ValueError, TypeError) as exc:
             raise OllamaProblem("openai-compatible request failed: %s" % exc) from exc
         finally:
             client.close()

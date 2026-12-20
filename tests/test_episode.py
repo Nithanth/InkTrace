@@ -75,8 +75,12 @@ class TestEpisodeWriter(unittest.TestCase):
         path = self.write_fake()
         cap_mode = oct(os.stat(path / "capture.jsonl").st_mode & 0o777)
         meta_mode = oct(os.stat(path / "meta.json").st_mode & 0o777)
+        frame_mode = oct(os.stat(path / "frames" / "000001.jpg").st_mode & 0o777)
+        dir_mode = oct(os.stat(path).st_mode & 0o777)
         self.assertEqual(cap_mode, "0o600")
         self.assertEqual(meta_mode, "0o600")
+        self.assertEqual(frame_mode, "0o600")
+        self.assertEqual(dir_mode, "0o700")
 
     def test_no_title_in_frame_files(self):
         path = self.write_fake()

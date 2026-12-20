@@ -51,16 +51,11 @@ def cmd_episodes(args):
 
 
 def cmd_show(args):
-    root = Path(args.root) if args.root else DEFAULT_ROOT
-    if args.episode:
-        path = Path(args.episode)
-    else:
-        eps = list_episodes(root)
-        if not eps:
-            print("  No episodes yet. Try  inktrace record")
-            return 1
-        path = eps[0]
-    meta, rows = load_episode(path)
+    path = _resolve_episode(args)
+    try:
+        meta, rows = load_episode(path)
+    except (OSError, ValueError) as exc:
+        raise cap.Problem("Could not read episode %s: %s" % (path, exc))
     print("  " + meta.get("title", "episode"))
     win = meta.get("window") or {}
     tags = episode_tags(meta)
@@ -86,7 +81,10 @@ def cmd_show(args):
 
 def _resolve_episode(args):
     if getattr(args, "episode", None):
-        return Path(args.episode)
+        path = Path(args.episode)
+        if not (path / "meta.json").exists():
+            raise cap.Problem("Not an episode directory: %s" % path)
+        return path
     eps = list_episodes(Path(args.root) if getattr(args, "root", None) else DEFAULT_ROOT)
     if not eps:
         raise cap.Problem("No episodes yet. Try  inktrace record")
@@ -108,7 +106,7 @@ def cmd_config(args):
             raise cap.Problem("Pass --model when configuring a custom local server (e.g. mlx-vlm, LM Studio, local vLLM).")
         cur = cfg_mod.load_config()
         cur.update({"mode": "local", "provider": provider, "endpoint": endpoint,
-                    "model": args.model or None})
+                    "model": args.model or None, "api_key": None})
         path = cfg_mod.save_config(cur)
         print("  Config saved (%s): mode=local · provider=%s · endpoint=%s · model=%s" % (
             path, cur["provider"], cur["endpoint"], cur["model"] or "auto"))
@@ -165,7 +163,7 @@ def cmd_annotate(args):
     except ol.OllamaProblem as exc:
         raise cap.Problem(str(exc))
     print("\n  Trace written:  %s" % trace_path)
-    print("  %d actions  ·  %d Inkling-labeled  ·  %d corrections  ·  completion: %s" % (
+    print("  %d actions  ·  %d VLM-labeled  ·  %d corrections  ·  completion: %s" % (
         info["actions"], info["labeled"], info["corrections"], info["completion"]))
     if info.get("summary"):
         print("  " + info["summary"])
@@ -414,7 +412,6 @@ def main(argv=None):
     ver = sub.add_parser("verify", help="visual grounding check: crosshairs, AX boxes & drags in browser")
     ver.add_argument("episode", nargs="?", help="episode directory (default: latest)")
     ver.add_argument("--no-open", action="store_true", help="write verify.html without launching the browser")
-    ver.add_argument("--open", action="store_true", help=argparse.SUPPRESS)
     ver.add_argument("--root", help=argparse.SUPPRESS)
     ver.set_defaults(fn=cmd_verify)
 

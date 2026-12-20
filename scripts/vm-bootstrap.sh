@@ -17,8 +17,9 @@ for i in $(seq 1 20); do
 done
 curl -s http://127.0.0.1:11434/api/version && echo " server up"
 
-echo "== pulling inkling-2-mini (~20 GB, one time) =="
-ollama pull inkling-2-mini
+MODEL="${1:-${INKTRACE_MODEL:-qwen2.5vl:7b}}"
+echo "== pulling ${MODEL} (one time) =="
+ollama pull "${MODEL}"
 
 echo "== gpu sanity =="
 (nvidia-smi --query-gpu=name,memory.total,memory.used --format=csv 2>/dev/null || echo "no nvidia-smi — CPU fallback will be slow") | head -3
